@@ -196,7 +196,59 @@ jobs:
           $c = $c.Replace($pubget, $pubget + $call)
           Set-Content -LiteralPath $p -Value $c -Encoding utf8
 
-          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.github/arm64/sherpa-arm64.ps1') -Destination (Join-Path (Split-Path $p) 'sherpa-arm64.ps1') -Force
+          # The workflow does not check out this repository (upstream sources
+          # are cloned at the tag), so the swap helper cannot be read from the
+          # workspace. It is embedded here and materialized next to the build
+          # script, which is the only place that script looks for it.
+          $helper = Join-Path (Split-Path $p) 'sherpa-arm64.ps1'
+          $b64 = -join @(
+            'IyBSZXBsYWNlcyB0aGUgeDY0IHByZWJ1aWx0cyB0aGF0IHNoZXJwYV9vbm54X3dpbmRvd3MgMS4xMy40IHNoaXBzIHdpdGggdGhl'
+            'CiMgQVJNNjQgYnVpbGQgb2YgdGhlIHNhbWUgdmVyc2lvbiwgaW4gdGhlIHJlc29sdmVkIHB1Yi1jYWNoZSBjb3B5LgojIFJ1bnMg'
+            'YWZ0ZXIgYGZsdXR0ZXIgcHViIGdldGAsIGJlZm9yZSB0aGUgQ01ha2UgY29uZmlndXJlIHRoYXQgYnVuZGxlcyB0aGVtLgpwYXJh'
+            'bShbc3RyaW5nXSRBcHAgPSAoSm9pbi1QYXRoICRQU1NjcmlwdFJvb3QgJy4uL2FwcCcpKQokRXJyb3JBY3Rpb25QcmVmZXJlbmNl'
+            'ID0gJ1N0b3AnCgokY2ZnUGF0aCA9IEpvaW4tUGF0aCAkQXBwICcuZGFydF90b29sL3BhY2thZ2VfY29uZmlnLmpzb24nCmlmICgt'
+            'bm90IChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRjZmdQYXRoKSkgeyB0aHJvdyAibm8gJGNmZ1BhdGg7IHJ1biBmbHV0dGVyIHB1'
+            'YiBnZXQgZmlyc3QiIH0KJGNmZyA9IEdldC1Db250ZW50IC1MaXRlcmFsUGF0aCAkY2ZnUGF0aCAtUmF3IHwgQ29udmVydEZyb20t'
+            'SnNvbgokZW50cnkgPSBAKCRjZmcucGFja2FnZXMpIHwgV2hlcmUtT2JqZWN0IHsgJF8ubmFtZSAtZXEgJ3NoZXJwYV9vbm54X3dp'
+            'bmRvd3MnIH0gfCBTZWxlY3QtT2JqZWN0IC1GaXJzdCAxCmlmICgtbm90ICRlbnRyeSkgeyB0aHJvdyAnc2hlcnBhX29ubnhfd2lu'
+            'ZG93cyBpcyBub3QgYW1vbmcgdGhlIHJlc29sdmVkIHBhY2thZ2VzJyB9CmlmICgkZW50cnkucm9vdFVyaSAtbm90bWF0Y2ggJ15m'
+            'aWxlOicpIHsgdGhyb3cgInVuZXhwZWN0ZWQgcm9vdFVyaTogJCgkZW50cnkucm9vdFVyaSkiIH0KCiRwa2dSb290ID0gW1N5c3Rl'
+            'bS5VcmldOjpVbmVzY2FwZURhdGFTdHJpbmcoKCRlbnRyeS5yb290VXJpIC1yZXBsYWNlICdeZmlsZTooLy8pPycsICcnKSkKaWYg'
+            'KCRwa2dSb290IC1tYXRjaCAnXi9bQS1aYS16XTonKSB7ICRwa2dSb290ID0gJHBrZ1Jvb3QuU3Vic3RyaW5nKDEpIH0KJHdpbmRv'
+            'd3NEaXIgPSBKb2luLVBhdGggKCRwa2dSb290IC1yZXBsYWNlICcvJywgJ1wnKSAnd2luZG93cycKaWYgKC1ub3QgKFRlc3QtUGF0'
+            'aCAtTGl0ZXJhbFBhdGggJHdpbmRvd3NEaXIpKSB7IHRocm93ICJubyB3aW5kb3dzLyBkaXJlY3RvcnkgYXQgJHdpbmRvd3NEaXIi'
+            'IH0KInNoZXJwYV9vbm54X3dpbmRvd3Mgd2luZG93cyBkaXI6ICR3aW5kb3dzRGlyIgoKZnVuY3Rpb24gR2V0LU1hY2hpbmUoW3N0'
+            'cmluZ10kcGF0aCkgewogICRmcyA9IFtTeXN0ZW0uSU8uRmlsZV06Ok9wZW5SZWFkKCRwYXRoKQogIHRyeSB7CiAgICAkYnIgPSBb'
+            'U3lzdGVtLklPLkJpbmFyeVJlYWRlcl06Om5ldygkZnMpCiAgICAkZnMuUG9zaXRpb24gPSAweDNDCiAgICAkcGUgPSAkYnIuUmVh'
+            'ZEludDMyKCkKICAgIGlmICgkcGUgLWxlIDApIHsgcmV0dXJuICdub3QtcGUnIH0KICAgICRmcy5Qb3NpdGlvbiA9ICRwZSArIDQK'
+            'ICAgIFtDb252ZXJ0XTo6VG9TdHJpbmcoJGJyLlJlYWRVSW50MTYoKSwgMTYpCiAgfSBmaW5hbGx5IHsgJGZzLkRpc3Bvc2UoKSB9'
+            'Cn0KCiRuYW1lcyA9IEAoJ3NoZXJwYS1vbm54LWMtYXBpLmRsbCcsICdzaGVycGEtb25ueC1jeHgtYXBpLmRsbCcsICdvbm54cnVu'
+            'dGltZS5kbGwnLCAnb25ueHJ1bnRpbWVfcHJvdmlkZXJzX3NoYXJlZC5kbGwnKQokbmVlZFN3YXAgPSBAKCkKZm9yZWFjaCAoJG4g'
+            'aW4gJG5hbWVzKSB7CiAgJGYgPSBKb2luLVBhdGggJHdpbmRvd3NEaXIgJG4KICBpZiAoLW5vdCAoVGVzdC1QYXRoIC1MaXRlcmFs'
+            'UGF0aCAkZikpIHsgJG5lZWRTd2FwICs9ICIkbiBtaXNzaW5nIiB9CiAgZWxzZWlmICgoR2V0LU1hY2hpbmUgJGYpIC1uZSAnYWE2'
+            'NCcpIHsgJG5lZWRTd2FwICs9ICIkbiBpcyAweCQoR2V0LU1hY2hpbmUgJGYpIiB9Cn0KaWYgKCRuZWVkU3dhcC5Db3VudCAtZXEg'
+            'MCkgewogICdzaGVycGEtb25ueCBwcmVidWlsdHMgYXJlIGFscmVhZHkgQVJNNjQnCiAgcmV0dXJuCn0KInN3YXBwaW5nOiAiICsg'
+            'KCRuZWVkU3dhcCAtam9pbiAnOyAnKQoKJHVybCA9ICdodHRwczovL2dpdGh1Yi5jb20vazItZnNhL3NoZXJwYS1vbm54L3JlbGVh'
+            'c2VzL2Rvd25sb2FkL3YxLjEzLjQvc2hlcnBhLW9ubngtdjEuMTMuNC13aW4tYXJtNjQtc2hhcmVkLU1ELVJlbGVhc2UtbGliLnRh'
+            'ci5iejInCiR0bXAgPSBKb2luLVBhdGggKFtTeXN0ZW0uSU8uUGF0aF06OkdldFRlbXBQYXRoKCkpICdkc2gtZ28tc2hlcnBhLWFy'
+            'bTY0JwppZiAoVGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkdG1wKSB7IFJlbW92ZS1JdGVtIC1MaXRlcmFsUGF0aCAkdG1wIC1SZWN1'
+            'cnNlIC1Gb3JjZSB9Ck5ldy1JdGVtIC1JdGVtVHlwZSBEaXJlY3RvcnkgLUZvcmNlIC1QYXRoICR0bXAgfCBPdXQtTnVsbAokdGJ6'
+            'ID0gSm9pbi1QYXRoICR0bXAgJ2xpYi50YXIuYnoyJwpjdXJsLmV4ZSAtZkwgLS1yZXRyeSA1IC0tcmV0cnktZGVsYXkgMTAgLS1y'
+            'ZXRyeS1hbGwtZXJyb3JzIC1vICR0YnogJHVybAppZiAoJExBU1RFWElUQ09ERSAtbmUgMCkgeyB0aHJvdyAnc2hlcnBhLW9ubngg'
+            'YXJtNjQgZG93bmxvYWQgZmFpbGVkJyB9CnRhci5leGUgLXhqZiAkdGJ6IC1DICR0bXAKaWYgKCRMQVNURVhJVENPREUgLW5lIDAp'
+            'IHsgdGhyb3cgJ3NoZXJwYS1vbm54IGFybTY0IGV4dHJhY3QgZmFpbGVkJyB9CiRsaWIgPSBAKEdldC1DaGlsZEl0ZW0gLUxpdGVy'
+            'YWxQYXRoICR0bXAgLVJlY3Vyc2UgLURpcmVjdG9yeSAtRmlsdGVyICdsaWInKSB8IFNlbGVjdC1PYmplY3QgLUZpcnN0IDEKaWYg'
+            'KC1ub3QgJGxpYikgeyB0aHJvdyAnbm8gbGliLyBkaXJlY3RvcnkgaW4gdGhlIHNoZXJwYS1vbm54IGFybTY0IGFyY2hpdmUnIH0K'
+            'CmZvcmVhY2ggKCRuIGluICRuYW1lcykgewogICRmcm9tID0gSm9pbi1QYXRoICRsaWIuRnVsbE5hbWUgJG4KICBpZiAoLW5vdCAo'
+            'VGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkZnJvbSkpIHsgdGhyb3cgInRoZSBhcm02NCBhcmNoaXZlIGlzIG1pc3NpbmcgJG4iIH0K'
+            'ICAkbSA9IEdldC1NYWNoaW5lICRmcm9tCiAgaWYgKCRtIC1uZSAnYWE2NCcpIHsgdGhyb3cgIiRuIGluIHRoZSBhcm02NCBhcmNo'
+            'aXZlIGlzIDB4JG0iIH0KICBDb3B5LUl0ZW0gLUxpdGVyYWxQYXRoICRmcm9tIC1EZXN0aW5hdGlvbiAoSm9pbi1QYXRoICR3aW5k'
+            'b3dzRGlyICRuKSAtRm9yY2UKICAicmVwbGFjZWQgJG4iCn0KUmVtb3ZlLUl0ZW0gLUxpdGVyYWxQYXRoICR0bXAgLVJlY3Vyc2Ug'
+            'LUZvcmNlIC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCidzaGVycGEtb25ueCBhcm02NCBwcmVidWlsdHMgaW4gcGxhY2Un'
+          ) -join ''
+          [IO.File]::WriteAllBytes($helper, [Convert]::FromBase64String($b64))
+          if (-not (Test-Path -LiteralPath $helper)) { throw 'sherpa-arm64.ps1 was not written' }
+          "wrote $helper ($((Get-Item $helper).Length) bytes)"
 
           # Fail the run instead of shipping a half-patched or x64 bundle if
           # upstream rewrites the script.
