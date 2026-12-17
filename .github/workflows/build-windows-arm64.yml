@@ -1,11 +1,11 @@
 name: Build Windows ARM64
 
 # Native ARM64 Windows build of the DSH Go desktop app from an upstream release
-# tag. Upstream only ships windows-x64: tooling/build-desktop.ps1 pins the
-# win-x64 Node zip and the x64 release folder. This runs on GitHub's own ARM64
-# Windows runner (windows-11-arm, Visual Studio 2026 ARM64 toolchain), lets the
-# Flutter tool choose the windows-arm64 engine because the host really is ARM64,
-# and patches the arch-specific bits of that build script before running it.
+# tag. Upstream ships only windows-x64 (tooling/build-desktop.ps1 pins the
+# win-x64 Node zip and reads build/windows/x64/runner/Release), so this runs on
+# GitHub's own ARM64 Windows runner, lets the Flutter tool pick the
+# windows-arm64 engine because the host really is ARM64, and patches the
+# arch-specific bits of that build script before running it.
 #
 # No upstream sources live in this repository: every run clones the tag.
 
@@ -36,7 +36,7 @@ jobs:
   windows:
     name: Build the Windows ARM64 zip
     runs-on: windows-11-arm
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - name: Runner facts
         shell: pwsh
@@ -44,8 +44,6 @@ jobs:
           "PROCESSOR_ARCHITECTURE: $env:PROCESSOR_ARCHITECTURE"
           (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
           Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -Directory -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty Name
-          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory -ErrorAction SilentlyContinue |
             Select-Object -ExpandProperty Name
           if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
             throw "this job needs the native ARM64 runner, got $env:PROCESSOR_ARCHITECTURE"
@@ -56,73 +54,106 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $repo = '${{ inputs.upstream }}'
-          $tag = '${{ inputs.tag }}'
+          $tag  = '${{ inputs.tag }}'
           for ($i = 1; $i -le 4; $i++) {
             if (Test-Path 'src') { Remove-Item 'src' -Recurse -Force }
             git clone --depth 1 --branch $tag "https://github.com/$repo.git" src
             if (Test-Path 'src/.git') { break }
-            "clone attempt $i failed, retrying"
+            "clone attempt ${i} failed, retrying"
             Start-Sleep -Seconds 20
           }
           if (-not (Test-Path 'src/.git')) { throw "could not clone $repo at $tag" }
           git -C src log --oneline -1
           Select-String -Path 'src/app/pubspec.yaml' -Pattern '^version:'
 
+      - name: Cache the Flutter SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdk
+          key: flutter-${{ inputs.flutter }}-win-arm64-v1
+
       - name: Install Flutter ${{ inputs.flutter }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
           $version = '${{ inputs.flutter }}'
-          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$version-stable.zip"
-          "downloading $url"
-          $zip = Join-Path $env:RUNNER_TEMP 'flutter.zip'
-          if (-not (Test-Path $zip)) {
-            for ($i = 1; $i -le 3; $i++) {
-              try { Invoke-WebRequest -Uri $url -OutFile $zip; break } catch { "download attempt $i: $_" }
-            }
+          $dest    = Join-Path $env:RUNNER_TEMP 'sdk'
+          $sdk     = Join-Path $dest 'flutter'
+
+          if (-not (Test-Path (Join-Path $sdk 'bin\flutter.bat'))) {
+            $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${version}-stable.zip"
+            $zip = Join-Path $env:RUNNER_TEMP 'flutter.zip'
+            "downloading $url"
+            curl.exe -fL --retry 5 --retry-delay 10 --retry-all-errors -o $zip $url
+            if ($LASTEXITCODE -ne 0) { throw 'flutter sdk download failed' }
+            '{0:N0} MB downloaded' -f ((Get-Item $zip).Length / 1MB)
+            if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            tar.exe -xf $zip -C $dest
+            if ($LASTEXITCODE -ne 0) { throw 'tar failed to extract the flutter sdk' }
+            if (-not (Test-Path (Join-Path $sdk 'bin\flutter.bat'))) { throw 'flutter sdk did not extract' }
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+          } else {
+            'flutter sdk restored from cache'
           }
-          if (-not (Test-Path $zip)) { throw 'flutter sdk download failed' }
-          "{(1:N0)} MB downloaded" -f ((Get-Item $zip).Length / 1MB)
-          $dest = Join-Path $env:RUNNER_TEMP 'sdk'
-          if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-          New-Item -ItemType Directory -Force $dest | Out-Null
-          # bsdtar is the fast path for the ~1.9 GB archive; Expand-Archive is slow.
-          tar.exe -xf $zip -C $dest
-          if (-not (Test-Path (Join-Path $dest 'flutter\bin\flutter.bat'))) { throw 'flutter sdk did not extract' }
-          $sdk = Join-Path $dest 'flutter'
+
+          # The published SDK zip carries an x64 Dart SDK together with a
+          # matching engine-dart-sdk.stamp, and bin/internal/update_dart_sdk.ps1
+          # returns early while that stamp matches. Drop it so the first flutter
+          # run performs the ARM64 swap (the runner sets PROCESSOR_ARCHITECTURE
+          # = ARM64, which is what that script keys on).
+          Get-ChildItem (Join-Path $sdk 'bin\cache') -Filter 'engine-dart-sdk.stamp' -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
           git config --global --add safe.directory ($sdk -replace '\\', '/')
           (Join-Path $sdk 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "FLUTTER_BIN=$(Join-Path $sdk 'bin\flutter.bat')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "FLUTTER_ROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "FLUTTER_EXE=$(Join-Path $sdk 'bin\flutter.bat')"   | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "FLUTTER_ROOT=$sdk"                                 | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Bootstrap the native ARM64 toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          flutter --version
-          flutter config --enable-windows-desktop
-          flutter doctor -v
 
-          # `flutter build windows` only targets windows-arm64 when the Dart SDK
-          # driving the tool is arm64 itself (bin/internal/update_dart_sdk.ps1
-          # swaps the x64 SDK shipped in the release zip for the arm64 one when
-          # PROCESSOR_ARCHITECTURE is ARM64). Assert that swap happened so an
+          function Get-PeMachine([string]$path) {
+            $fs = [System.IO.File]::OpenRead($path)
+            try {
+              $br = [System.IO.BinaryReader]::new($fs)
+              $fs.Position = 0x3C
+              $pe = $br.ReadInt32()
+              if ($pe -le 0) { return 'not-pe' }
+              $fs.Position = $pe + 4
+              [Convert]::ToString($br.ReadUInt16(), 16)
+            } finally { $fs.Dispose() }
+          }
+
+          # The first run downloads the matching engine artifacts. Failures here
+          # must stop the job instead of being carried into the build.
+          flutter --version
+          if ($LASTEXITCODE -ne 0) { throw 'flutter --version failed' }
+          flutter config --enable-windows-desktop
+          if ($LASTEXITCODE -ne 0) { throw 'flutter config failed' }
+          # doctor exits non-zero when an unrelated SDK (Android, Xcode) is
+          # missing; log it, do not fail on it.
+          flutter doctor -v
+          "flutter doctor exit: $LASTEXITCODE"
+
+          # flutter build windows only targets windows-arm64 when the Dart SDK
+          # driving the tool is arm64 itself. Assert the swap happened, so an
           # x64 build can never be published as "native".
           $dart = Join-Path $env:FLUTTER_ROOT 'cache\dart-sdk\bin\dart.exe'
           if (-not (Test-Path $dart)) { throw "no dart sdk at $dart" }
-          $fs = [System.IO.File]::OpenRead($dart)
-          try {
-            $br = [System.IO.BinaryReader]::new($fs)
-            $fs.Position = 0x3C
-            $pe = $br.ReadInt32()
-            $fs.Position = $pe + 4
-            $machine = [Convert]::ToString($br.ReadUInt16(), 16)
-          } finally { $fs.Dispose() }
+          $machine = Get-PeMachine $dart
           "dart.exe machine: 0x$machine"
           if ($machine -ne 'aa64') {
-            throw "the flutter tool runs an x64 Dart SDK (0x$machine); the windows build would not be native ARM64"
+            throw "the flutter tool runs a non-ARM64 Dart SDK (0x$machine); the windows build would not be native ARM64"
           }
+
+          $kits = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Lib' -Directory -ErrorAction SilentlyContinue
+          if (-not $kits) { throw 'no Windows SDK found' }
+          "windows sdk lib: " + ($kits.Name -join ', ')
+          'toolchain ready'
 
       - name: Patch the upstream desktop build for arm64
         shell: pwsh
@@ -150,30 +181,27 @@ jobs:
                            'node-v$NodeVersion-win-arm64/node.exe',
                            'build/windows/arm64/runner/Release',
                            'dsh-go-windows-arm64-')) {
-            if (-not $check.Contains($s)) { $missing += $s }
+            if (-not $check.Contains($s)) { $missing += "missing $s" }
           }
           foreach ($s in @('win-x64', 'build/windows/x64', 'dsh-go-windows-x64-')) {
             if ($check.Contains($s)) { $missing += "leftover $s" }
           }
           if ($missing) { throw ('upstream build script changed; patch did not apply: ' + ($missing -join '; ')) }
-          'patched node win-arm64, build/windows/arm64, dsh-go-windows-arm64-'
+          'patched: node win-arm64, build/windows/arm64, dsh-go-windows-arm64-'
 
       - name: Build the desktop app
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          .\src\tooling\build-desktop.ps1 -Out (Join-Path $env:GITHUB_WORKSPACE 'dist') -Flutter $env:FLUTTER_BIN
-          Get-ChildItem dist | Format-Table Name, Length
+          $out = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          .\src\tooling\build-desktop.ps1 -Out $out -Flutter $env:FLUTTER_BIN
+          if ($LASTEXITCODE -ne 0) { throw 'build-desktop.ps1 failed' }
+          Get-ChildItem $out | Format-Table Name, Length
 
       - name: Verify the bundle is native ARM64
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Get-ChildItem 'dist/dsh-go-windows-arm64-*.zip' | Select-Object -First 1
-          if (-not $zip) { throw 'the build produced no zip' }
-          $out = Join-Path $env:RUNNER_TEMP 'verify'
-          if (Test-Path $out) { Remove-Item $out -Recurse -Force }
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out -Force
 
           function Get-Machine([string]$path) {
             $fs = [System.IO.File]::OpenRead($path)
@@ -187,20 +215,24 @@ jobs:
             } finally { $fs.Dispose() }
           }
 
-          $report = @()
-          $bad = @()
-          $items = @(Get-ChildItem $out -File | Where-Object { $_.Extension -in '.exe', '.dll' })
-          $node = Join-Path $out 'data/node/node.exe'
-          if (Test-Path $node) { $items += (Get-Item $node) } else { $bad += 'data/node/node.exe missing' }
+          $zip = Get-ChildItem 'dist/dsh-go-windows-arm64-*.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'the build produced no zip' }
+          $out = Join-Path $env:RUNNER_TEMP 'verify'
+          if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out -Force
+
+          $bad   = @()
+          $items = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' })
+          if ($items.Count -eq 0) { throw 'no binaries in the bundle' }
           foreach ($item in $items) {
-            $m = Get-Machine $item.FullName
+            $m   = Get-Machine $item.FullName
             $rel = [System.IO.Path]::GetRelativePath($out, $item.FullName)
-            $report += "$rel -> 0x$m"
-            if ($m -ne 'aa64') { $bad += "$rel is 0x$m" }
+            '{0} -> 0x{1}' -f $rel, $m
+            if ($m -ne 'aa64') { $bad += ('{0} is 0x{1}' -f $rel, $m) }
           }
-          $report -join "`n"
           if ($bad.Count -gt 0) { throw ('not a native ARM64 bundle: ' + ($bad -join '; ')) }
-          foreach ($rel in @('dsh_go.exe', 'flutter_windows.dll', 'data/app.so', 'data/node/node.exe')) {
+
+          foreach ($rel in @('dsh_go.exe', 'flutter_windows.dll', 'icudtl.dat', 'data/app.so', 'data/node/node.exe')) {
             if (-not (Test-Path (Join-Path $out $rel))) { throw "missing $rel in the bundle" }
           }
           $size = Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum
@@ -217,25 +249,27 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM: ${{ inputs.upstream }}
+          SRC_TAG: ${{ inputs.tag }}
+          FLUTTER_VERSION: ${{ inputs.flutter }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "arm64-${{ inputs.tag }}"
+          $tag = "arm64-$env:SRC_TAG"
           $zip = (Get-ChildItem 'dist/dsh-go-windows-arm64-*.zip' | Select-Object -First 1).FullName
-          $upstream = '${{ inputs.upstream }}'
-          $src = '${{ inputs.tag }}'
-          $flutter = '${{ inputs.flutter }}'
-          $notes = @(
-            "DSH Go ``$src``, built from https://github.com/$upstream at ``$src`` for **Windows on ARM64**.",
-            '',
-            '- Native arm64 throughout: the Flutter engine, `dsh_go.exe`, every plugin DLL and the bundled `data/node/node.exe`.',
-            '- Upstream ships only a windows-x64 desktop zip; this one is cross-checked machine-head `0xAA64` for every binary in the bundle before publishing.',
-            '- Built by GitHub Actions on a `windows-11-arm` runner (Visual Studio 2026 ARM64 toolchain), Flutter '"$flutter"'.',
-            '- No installer: unzip anywhere and run `dsh_go.exe`. Unsigned, built for personal use from AGPL-3.0 sources.',
-            ''
-          ) -join "`n"
-          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+
+          $notes = @"
+          DSH Go ``$env:SRC_TAG``, built from https://github.com/$env:UPSTREAM at ``$env:SRC_TAG`` for **Windows on ARM64**.
+
+          - Native arm64 throughout: the Flutter engine, ``dsh_go.exe``, every plugin DLL, and the bundled ``data/node/node.exe``.
+          - Upstream's desktop zip is windows-x64 only; every binary in this bundle is checked for a PE machine head of ``0xAA64`` before publishing.
+          - Built by GitHub Actions on a ``windows-11-arm`` runner (Visual Studio 2026 ARM64 toolchain), Flutter $env:FLUTTER_VERSION.
+          - No installer: unzip anywhere and run ``dsh_go.exe``. Unsigned, built for personal use from AGPL-3.0 sources.
+          "@
+          $notes = $notes -replace '(?m)^\s{10}', ''
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "DSH Go $src (Windows ARM64)" --notes $notes
+            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "DSH Go $env:SRC_TAG (Windows ARM64)" --notes $notes
           } else {
             gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
           }
