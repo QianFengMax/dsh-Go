@@ -178,6 +178,16 @@ jobs:
           # staged bundle. Assert the anchor exists before splicing.
           $anchor = "  Copy-Item -Path (Join-Path `$release '*') -Destination `$stage -Recurse -Force"
           if (-not $c.Contains($anchor)) { throw 'upstream staging step changed; cannot trim vcruntime140_1.dll' }
+          # The same list is also asserted as "required" a few lines later;
+          # leaving vcruntime140_1.dll there would fail the staging check.
+          $reqOld = "    'vcruntime140_1.dll',`n"
+          $reqNew = ""
+          if (-not $c.Contains("    'vcruntime140.dll',`n")) {
+            # upstream uses CRLF in some revisions; try that spelling too
+            $reqOld = "    'vcruntime140_1.dll',`r`n"
+            if (-not $c.Contains("    'vcruntime140.dll',`r`n")) { throw 'cannot locate the required-file list' }
+          }
+          $c = $c.Replace($reqOld, $reqNew)
           $trim = "`r`n  `$crtStray = Join-Path `$stage 'vcruntime140_1.dll'`r`n  if (Test-Path -LiteralPath `$crtStray) {`r`n    Remove-Item -LiteralPath `$crtStray -Force`r`n    'dropped x64-only vcruntime140_1.dll from the arm64 bundle'`r`n  }"
           $c = $c.Replace($anchor, $anchor + $trim)
 
