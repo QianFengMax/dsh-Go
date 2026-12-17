@@ -326,7 +326,7 @@ jobs:
           }
           if ($bad.Count -gt 0) { throw ('not a native ARM64 bundle: ' + ($bad -join '; ')) }
 
-          foreach ($rel in @('dsh_go.exe', 'flutter_windows.dll', 'icudtl.dat', 'data/app.so', 'data/node/node.exe')) {
+          foreach ($rel in @('dsh_go.exe', 'flutter_windows.dll', 'data/icudtl.dat', 'data/app.so', 'data/node/node.exe', 'data/flutter_assets/NativeAssetsManifest.json', 'data/flutter_assets/desktop/app_icon.ico')) {
             if (-not (Test-Path (Join-Path $out $rel))) { throw "missing $rel in the bundle" }
           }
           $size = Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum
