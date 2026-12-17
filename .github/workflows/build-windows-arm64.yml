@@ -183,14 +183,14 @@ jobs:
 
           # Also hook the sherpa-onnx arch swap in right after pub get; the
           # helper is copied next to this script below.
-          $call = @'
-
-          # sherpa_onnx_windows 1.13.4 bundles x64-only prebuilts and its
-          # CMakeLists adds them without looking at the target arch. Swap in the
-          # ARM64 build of that same version after pub get, before the CMake
-          # configure copies them into the bundle.
-          & (Join-Path $PSScriptRoot 'sherpa-arm64.ps1') -App $app
-'@
+          $call = @(
+            '',
+            '          # sherpa_onnx_windows 1.13.4 bundles x64-only prebuilts and its',
+            '          # CMakeLists adds them without looking at the target arch. Swap in',
+            '          # the ARM64 build of that same version after pub get, before the',
+            '          # CMake configure copies them into the bundle.',
+            "          & (Join-Path `$PSScriptRoot 'sherpa-arm64.ps1') -App `$app"
+          ) -join "`n"
           $pubget = '  & (Join-Path $PSScriptRoot ''desktop/link-plugins.ps1'') -App $app'
           if (-not $c.Contains($pubget)) { throw 'upstream pub-get step changed; cannot hook the sherpa swap' }
           $c = $c.Replace($pubget, $pubget + $call)
