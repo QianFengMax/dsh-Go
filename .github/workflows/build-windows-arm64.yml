@@ -142,7 +142,7 @@ jobs:
           # flutter build windows only targets windows-arm64 when the Dart SDK
           # driving the tool is arm64 itself. Assert the swap happened, so an
           # x64 build can never be published as "native".
-          $dart = Join-Path $env:FLUTTER_ROOT 'cache\dart-sdk\bin\dart.exe'
+          $dart = Join-Path $env:FLUTTER_ROOT 'bin\cache\dart-sdk\bin\dart.exe'
           if (-not (Test-Path $dart)) { throw "no dart sdk at $dart" }
           $machine = Get-PeMachine $dart
           "dart.exe machine: 0x$machine"
