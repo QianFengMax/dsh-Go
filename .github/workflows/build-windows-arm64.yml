@@ -170,7 +170,33 @@ jobs:
           # Flutter puts an arm64 windows build under build/windows/arm64.
           $c = $c.Replace('build/windows/x64/runner/Release', 'build/windows/arm64/runner/Release')
           $c = $c.Replace('dsh-go-windows-x64-', 'dsh-go-windows-arm64-')
+
+          # vcruntime140_1.dll only ever shipped x64/x86: on ARM64 the C++
+          # exception helpers live in vcruntime140.dll, and Microsoft published
+          # no ARM64 build of it. CMake's InstallRequiredSystemLibraries still
+          # drags the x64 copy in from the redist folder, so drop it from the
+          # staged bundle. Assert the anchor exists before splicing.
+          $anchor = "  Copy-Item -Path (Join-Path `$release '*') -Destination `$stage -Recurse -Force"
+          if (-not $c.Contains($anchor)) { throw 'upstream staging step changed; cannot trim vcruntime140_1.dll' }
+          $trim = "`r`n  `$crtStray = Join-Path `$stage 'vcruntime140_1.dll'`r`n  if (Test-Path -LiteralPath `$crtStray) {`r`n    Remove-Item -LiteralPath `$crtStray -Force`r`n    'dropped x64-only vcruntime140_1.dll from the arm64 bundle'`r`n  }"
+          $c = $c.Replace($anchor, $anchor + $trim)
+
+          # Also hook the sherpa-onnx arch swap in right after pub get; the
+          # helper is copied next to this script below.
+          $call = @'
+
+          # sherpa_onnx_windows 1.13.4 bundles x64-only prebuilts and its
+          # CMakeLists adds them without looking at the target arch. Swap in the
+          # ARM64 build of that same version after pub get, before the CMake
+          # configure copies them into the bundle.
+          & (Join-Path $PSScriptRoot 'sherpa-arm64.ps1') -App $app
+'@
+          $pubget = '  & (Join-Path $PSScriptRoot ''desktop/link-plugins.ps1'') -App $app'
+          if (-not $c.Contains($pubget)) { throw 'upstream pub-get step changed; cannot hook the sherpa swap' }
+          $c = $c.Replace($pubget, $pubget + $call)
           Set-Content -LiteralPath $p -Value $c -Encoding utf8
+
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.github/arm64/sherpa-arm64.ps1') -Destination (Join-Path (Split-Path $p) 'sherpa-arm64.ps1') -Force
 
           # Fail the run instead of shipping a half-patched or x64 bundle if
           # upstream rewrites the script.
@@ -187,7 +213,13 @@ jobs:
             if ($check.Contains($s)) { $missing += "leftover $s" }
           }
           if ($missing) { throw ('upstream build script changed; patch did not apply: ' + ($missing -join '; ')) }
-          'patched: node win-arm64, build/windows/arm64, dsh-go-windows-arm64-'
+          if (-not $check.Contains('dropped x64-only vcruntime140_1.dll from the arm64 bundle')) {
+            throw 'the vcruntime140_1.dll trim was not inserted'
+          }
+          if (-not $check.Contains("sherpa-arm64.ps1")) {
+            throw 'the sherpa-onnx arch swap hook was not inserted'
+          }
+          'patched: node win-arm64, build/windows/arm64, dsh-go-windows-arm64-, trim vcruntime140_1'
 
       - name: Build the desktop app
         shell: pwsh
